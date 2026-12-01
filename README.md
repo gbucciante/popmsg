@@ -61,6 +61,7 @@ librerie di sistema comprese). Funziona su **Windows**, **macOS** e **Linux**.
   (lista, testo o pulsanti) oppure usa *Allega*
 - Icona nella barra di sistema, avvio automatico con Windows
 - **Registro dei messaggi** con ricerca (tutte le parole, maiuscole o minuscole indifferenti)
+- **Cronologia con un utente**: doppio clic sul nome nella lista (o tasto destro → «Cronologia messaggi con l'utente») apre tutti i messaggi scambiati con lui, già posizionata sull'ultimo; il pulsante «Scrivi a …» apre la finestra di invio
 - Indirizzi broadcast aggiuntivi per raggiungere altre sottoreti
 
 ## Scaricare

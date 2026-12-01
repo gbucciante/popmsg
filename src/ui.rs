@@ -523,12 +523,23 @@ impl SendWin {
                 _ => false,
             });
         }
+        // doppio clic su un utente: tutta la cronologia con lui, dall'ultimo messaggio
+        {
+            let (s, c) = (Rc::downgrade(&sw), ctl.clone());
+            sw.list.set_open(move || {
+                let Some(s) = s.upgrade() else { return };
+                let Some(k) = s.list.selected_keys().into_iter().next() else { return };
+                if let Some((u, _)) = c.target(&k) {
+                    history_viewer(&c, &u, k);
+                }
+            });
+        }
         // menu col tasto destro sulla lista utenti
         {
             let (s, c) = (Rc::downgrade(&sw), ctl.clone());
             sw.list.set_menu(move || {
                 let Some(s) = s.upgrade() else { return };
-                let menu = fltk::menu::MenuItem::new(&["POPMSG ", "Chat di gruppo con i selezionati…", "Stato (disponibile, assente, occupato)…", "Modifica Tel…", "Aggiungi utente…", "Importa elenco utenti…", "Esporta elenco utenti…", "Aggiorna elenco", "Messaggio di assenza…", "Versione del programma…", "Togli dalla lista (se non in linea)", "Impostazioni…", "Registro messaggi", "Cerca aggiornamenti…", "Consenti POPMSG nel firewall…", "Informazioni su POPMSG"]);
+                let menu = fltk::menu::MenuItem::new(&["POPMSG ", "Cronologia messaggi con l'utente", "Chat di gruppo con i selezionati…", "Stato (disponibile, assente, occupato)…", "Modifica Tel…", "Aggiungi utente…", "Importa elenco utenti…", "Esporta elenco utenti…", "Aggiorna elenco", "Messaggio di assenza…", "Versione del programma…", "Togli dalla lista (se non in linea)", "Impostazioni…", "Registro messaggi", "Cerca aggiornamenti…", "Consenti POPMSG nel firewall…", "Informazioni su POPMSG"]);
                 if let Some(mut v) = menu.at(0) {
                     v.set_label(&format!("POPMSG {}", crate::net::APP_VERSION));
                     v.deactivate();
@@ -551,6 +562,13 @@ impl SendWin {
                             }
                         }
                         "Aggiorna elenco" => c.refresh_all(),
+                        "Cronologia messaggi con l'utente" => {
+                            let k = s.list.selected_keys();
+                            match (k.first(), all.first()) {
+                                (Some(k), Some(u)) => history_viewer(&c, u, k.clone()),
+                                _ => dialog::alert_default("Seleziona prima un utente."),
+                            }
+                        }
                         "Chat di gruppo con i selezionati…" => start_chat_dialog(&c, sel.clone()),
                         "Stato (disponibile, assente, occupato)…" => status_dialog(&c),
                         l if l.starts_with("POPMSG ") => {}
@@ -1298,7 +1316,56 @@ fn log_filter(all: &str, query: &str) -> (String, usize) {
 }
 
 fn log_viewer(path: &str) {
-    let mut win = Window::default().with_size(680, 540).with_label("Registro messaggi").center_screen();
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| "(Il registro è vuoto.)".into());
+    text_viewer("Registro messaggi", text, "", None);
+}
+
+/// La riga d'intestazione di un messaggio del registro riguarda questo utente?
+/// «Da: nome (gruppo/pc)», «A: nome (gruppo/pc), …» oppure «A: nome, …  (in attesa)».
+fn log_entry_with(entry: &str, u: &User) -> bool {
+    let head = entry.lines().next().unwrap_or("").trim();
+    let who = head.strip_prefix("Da: ").or_else(|| head.strip_prefix("A: ")).unwrap_or("");
+    if who.is_empty() {
+        return false;
+    }
+    if !u.host.is_empty() && who.contains(&format!("/{})", u.host)) {
+        return true;
+    }
+    // messaggi in attesa: solo i nomi, separati da virgole
+    let names = who.rsplit_once("  (").map(|(n, _)| n).unwrap_or(who);
+    let me = [u.name(), u.base_nick(), u.login.as_str()];
+    names.split(", ").any(|n| !n.contains('(') && me.iter().any(|m| !m.is_empty() && *m == n))
+}
+
+/// Tutti i messaggi scambiati con un utente, dal registro.
+pub fn history_text(all: &str, u: &User) -> (String, usize) {
+    let sep = format!("{}\n", "=".repeat(38));
+    let hits: Vec<&str> = all.split(sep.as_str()).filter(|e| log_entry_with(e, u)).collect();
+    let n = hits.len();
+    (hits.into_iter().map(|e| format!("{sep}{e}")).collect(), n)
+}
+
+fn history_viewer(ctl: &Rc<Ctl>, u: &User, key: String) {
+    let (enabled, path) = {
+        let c = ctl.cfg.borrow();
+        (c.log_enabled, c.log_path.clone())
+    };
+    let all = std::fs::read_to_string(&path).unwrap_or_default();
+    let (text, n) = history_text(&all, u);
+    let name = u.base_nick().to_string();
+    let name = if name.is_empty() { u.login.clone() } else { name };
+    let (text, status) = if n == 0 {
+        let why = if enabled { "" } else { "\n\nLa registrazione dei messaggi è spenta: attivala in Impostazioni → «Registra i messaggi su file»." };
+        (format!("(Nessun messaggio con {name} nel registro.){why}"), String::new())
+    } else {
+        (text, format!("{n} messaggi con {name}"))
+    };
+    let c = ctl.clone();
+    text_viewer(&format!("Cronologia con {name}"), text, &status, Some((format!("Scrivi a {name}"), Box::new(move || c.open_send(&[key.clone()], "")))));
+}
+
+fn text_viewer(title: &str, text: String, info: &str, write: Option<(String, Box<dyn Fn()>)>) {
+    let mut win = Window::default().with_size(680, 540).with_label(title).center_screen();
     win.make_resizable(true);
     let mut col = Flex::default_fill().column();
     col.set_margin(6);
@@ -1315,6 +1382,12 @@ fn log_viewer(path: &str) {
     top.fixed(&find, 80);
     top.fixed(&next, 90);
     top.fixed(&all, 60);
+    if let Some((label, f)) = write {
+        let mut b = Button::default().with_label(&label);
+        let w = (label.chars().count() as i32 * 7 + 20).min(200);
+        top.fixed(&b, w);
+        b.set_callback(move |_| f());
+    }
     top.end();
     col.fixed(&top, 28);
     let mut status = Frame::default();
@@ -1329,8 +1402,9 @@ fn log_viewer(path: &str) {
     col.end();
     win.end();
     setup_window(&mut win);
-    let text = Rc::new(std::fs::read_to_string(path).unwrap_or_else(|_| "(Il registro è vuoto.)".into()));
+    let text = Rc::new(text);
     buf.set_text(&text);
+    status.set_label(&lbl(info));
     let len = buf.length();
     td.set_insert_position(len);
     td.show_insert_position();
@@ -1372,10 +1446,10 @@ fn log_viewer(path: &str) {
         next.set_callback(move |_| h(false));
     }
     {
-        let (text, mut buf, mut status, mut td) = (text.clone(), buf.clone(), status.clone(), td.clone());
+        let (text, mut buf, mut status, mut td, info) = (text.clone(), buf.clone(), status.clone(), td.clone(), info.to_string());
         all.set_callback(move |_| {
             buf.set_text(&text);
-            status.set_label("");
+            status.set_label(&lbl(&info));
             td.set_insert_position(buf.length());
             td.show_insert_position();
         });
@@ -2195,5 +2269,29 @@ impl Ctl {
             Ok(()) => notice("Firewall", "Fatto: ora gli altri possono scaricare i file che invii."),
             Err(e) => notice("Firewall", &e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cronologia_utente() {
+        let path = std::env::temp_dir().join(format!("popmsg-hist-{}.log", std::process::id()));
+        let p = path.to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        config::write_log(&p, "Da", "Mario [Assente] (Uff/PC-MARIO)", "ciao", &["cifrato"], &[]);
+        config::write_log(&p, "A", "Mario (Uff/PC-MARIO), Anna (Uff/PC-ANNA)", "a tutti", &[], &[]);
+        config::write_log(&p, "Da", "Anna (Uff/PC-ANNA)", "solo anna", &[], &[]);
+        config::write_log(&p, "A", "Mario, Anna", "in coda", &["in attesa"], &[]);
+        config::write_log(&p, "A", "Marione (Uff/PC-MARIO2)", "altro", &[], &[]);
+        let all = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let u = User { addr: "10.0.0.1:2425".parse().unwrap(), login: "mario".into(), host: "PC-MARIO".into(), nick: "Mario".into(), group: "Uff".into(), command: 0 };
+        let (t, n) = history_text(&all, &u);
+        assert_eq!(n, 3, "{t}");
+        assert!(t.contains("ciao") && t.contains("a tutti") && t.contains("in coda"));
+        assert!(!t.contains("solo anna") && !t.contains("altro"));
     }
 }

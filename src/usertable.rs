@@ -35,6 +35,7 @@ pub struct UserTable {
     pub table: TableRow,
     inner: Rc<RefCell<Inner>>,
     on_menu: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    on_open: Rc<RefCell<Option<Box<dyn Fn()>>>>,
 }
 
 const FONT_SIZE: i32 = 13;
@@ -93,6 +94,7 @@ impl UserTable {
             table: t,
             inner: Rc::new(RefCell::new(Inner { rows: vec![], layout, vis: vec![] })),
             on_menu: Rc::new(RefCell::new(None)),
+            on_open: Rc::new(RefCell::new(None)),
         };
         ut.apply_columns();
         ut.install_draw();
@@ -103,6 +105,11 @@ impl UserTable {
     /// Azione per il tasto destro sulle righe (menu degli utenti).
     pub fn set_menu<F: Fn() + 'static>(&self, f: F) {
         *self.on_menu.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Azione per il doppio clic su una riga (cronologia con quell'utente).
+    pub fn set_open<F: Fn() + 'static>(&self, f: F) {
+        *self.on_open.borrow_mut() = Some(Box::new(f));
     }
 
     fn apply_columns(&self) {
@@ -229,6 +236,18 @@ impl UserTable {
                             t.redraw();
                         }
                         let f = me.on_menu.clone();
+                        app::add_timeout3(0.0, move |_| {
+                            if let Some(f) = f.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                        true
+                    }
+                    TableContext::Cell if row >= 0 && app::event_clicks() => {
+                        t.select_all_rows(TableRowSelectFlag::Deselect);
+                        let _ = t.select_row(row, TableRowSelectFlag::Select);
+                        t.redraw();
+                        let f = me.on_open.clone();
                         app::add_timeout3(0.0, move |_| {
                             if let Some(f) = f.borrow().as_ref() {
                                 f();
