@@ -8,10 +8,13 @@ mod emoji;
 mod firewall;
 mod ipdict;
 mod net;
+mod notify;
+mod pdf;
 #[cfg(test)]
 mod net_tests;
 mod protocol;
 mod rich;
+mod transfers;
 mod tray;
 mod ui;
 mod update;
@@ -32,6 +35,8 @@ pub enum Msg {
     Firewall(firewall::Fw, bool),
     /// avviso da mostrare (titolo, testo)
     Notice(String, String),
+    /// avanzamento di un file in arrivo o in partenza
+    Transfer(transfers::Ev),
 }
 
 /// Canale verso il ciclo principale, usabile dai thread di lavoro.
@@ -131,6 +136,7 @@ fn main() {
                 Msg::UpdateDone(r) => ctl.on_update_done(r),
                 Msg::Firewall(st, manual) => ctl.on_firewall(st, manual),
                 Msg::Notice(t, x) => ui::notice(&t, &x),
+                Msg::Transfer(ev) => transfers::on_event(ev),
                 Msg::TrayClick => {
                     if !ctl.show_unread() && !cfg!(windows) {
                         ctl.open_send(&[], "");

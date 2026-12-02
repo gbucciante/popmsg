@@ -107,6 +107,19 @@ pub enum Event {
     /// elenco utenti ricevuto da un altro POPMSG
     ListReceived(Addr, String),
     Error(String),
+    /// avanzamento di un file che stiamo inviando (scaricato da un altro)
+    Upload(Upload),
+}
+
+/// Stato di un invio: `done` è None finché è in corso.
+#[derive(Debug, Clone)]
+pub struct Upload {
+    pub id: u64,
+    pub name: String,
+    pub peer: String,
+    pub sent: u64,
+    pub total: u64,
+    pub done: Option<Result<(), String>>,
 }
 
 struct Pending {
@@ -1047,19 +1060,47 @@ impl Engine {
         let off = f.get(2).and_then(|x| u64::from_str_radix(x, 16).ok()).unwrap_or(0);
         let Some(sh) = self.lock().shared.get(&no).and_then(|m| m.get(&fid)).cloned() else { return Ok(()) };
         c.set_read_timeout(None)?;
-        if pk.mode() == p::GETFILEDATA && !sh.info.is_dir() {
-            let mut fh = File::open(&sh.path)?;
-            if off > 0 {
-                use std::io::Seek;
-                fh.seek(std::io::SeekFrom::Start(off))?;
+        let peer = c
+            .peer_addr()
+            .ok()
+            .and_then(|pa| self.lock().users.values().find(|u| std::net::IpAddr::V4(*u.addr.ip()) == pa.ip()).map(|u| u.base_nick().to_string()))
+            .unwrap_or_else(|| pk.user.clone());
+        let mut up = Upload {
+            id: p::next_packet_no(),
+            name: sh.info.name.clone(),
+            peer,
+            sent: 0,
+            total: if sh.info.is_dir() { 0 } else { sh.info.size.saturating_sub(off) },
+            done: None,
+        };
+        self.emit(Event::Upload(up.clone()));
+        let mut last = Instant::now();
+        let mut tick = |n: u64| {
+            up.sent += n;
+            if last.elapsed() >= Duration::from_millis(250) {
+                last = Instant::now();
+                self.emit(Event::Upload(up.clone()));
             }
-            std::io::copy(&mut fh, &mut c)?;
-        } else if pk.mode() == p::GETDIRFILES && sh.info.is_dir() {
-            send_dir(&mut c, &sh.path)?;
-        }
-        c.flush()?;
-        let _ = c.shutdown(std::net::Shutdown::Write);
-        Ok(())
+        };
+        let res = (|| -> std::io::Result<()> {
+            if pk.mode() == p::GETFILEDATA && !sh.info.is_dir() {
+                let mut fh = File::open(&sh.path)?;
+                if off > 0 {
+                    use std::io::Seek;
+                    fh.seek(std::io::SeekFrom::Start(off))?;
+                }
+                copy_counting(&mut fh, &mut c, &mut tick)?;
+            } else if pk.mode() == p::GETDIRFILES && sh.info.is_dir() {
+                send_dir(&mut c, &sh.path, &mut tick)?;
+            }
+            c.flush()?;
+            let _ = c.shutdown(std::net::Shutdown::Write);
+            Ok(())
+        })();
+        drop(tick);
+        up.done = Some(res.as_ref().map(|_| ()).map_err(|e| e.to_string()));
+        self.emit(Event::Upload(up));
+        res
     }
 
     // ------------------------------------------------- ricezione dei file
@@ -1120,7 +1161,24 @@ impl Engine {
     }
 }
 
-fn send_dir(c: &mut TcpStream, path: &Path) -> std::io::Result<()> {
+/// Copia come io::copy, chiamando `tick(byte)` dopo ogni blocco.
+fn copy_counting(r: &mut dyn Read, w: &mut dyn Write, tick: &mut dyn FnMut(u64)) -> std::io::Result<u64> {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut tot = 0u64;
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => return Ok(tot),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        w.write_all(&buf[..n])?;
+        tot += n as u64;
+        tick(n as u64);
+    }
+}
+
+fn send_dir(c: &mut TcpStream, path: &Path, tick: &mut dyn FnMut(u64)) -> std::io::Result<()> {
     let md = fs::metadata(path)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cartella".into());
     c.write_all(&p::dir_header(&name, 0, p::FILE_DIR, mtime_of(&md)))?;
@@ -1132,12 +1190,12 @@ fn send_dir(c: &mut TcpStream, path: &Path) -> std::io::Result<()> {
             continue;
         }
         if ft.is_dir() {
-            send_dir(c, &e.path())?;
+            send_dir(c, &e.path(), tick)?;
         } else if ft.is_file() {
             let md = e.metadata()?;
             c.write_all(&p::dir_header(&e.file_name().to_string_lossy(), md.len(), p::FILE_REGULAR, mtime_of(&md)))?;
             let mut f = File::open(e.path())?;
-            let sent = std::io::copy(&mut Read::by_ref(&mut f).take(md.len()), c)?;
+            let sent = copy_counting(&mut Read::by_ref(&mut f).take(md.len()), c, tick)?;
             // se il file si è accorciato nel frattempo, completa con zeri
             if sent < md.len() {
                 c.write_all(&vec![0u8; (md.len() - sent) as usize])?;

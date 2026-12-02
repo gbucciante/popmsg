@@ -53,14 +53,20 @@ librerie di sistema comprese). Funziona su **Windows**, **macOS** e **Linux**.
 - **Rispondi** con citazione, invio con **Ctrl+Invio**, conferma di consegna e nuovi tentativi
 - **Stato** Disponibile / Assente / Occupato con messaggio di risposta automatica personalizzato
   (tasto destro sulla lista → *Stato…*, oppure dall'icona nella barra di sistema); gli altri
-  vedono "(assente)" o "(occupato)" accanto al nome
+  lo vedono nella colonna **Stato** della lista, con un pallino verde, arancione, rosso o grigio
 - **Chat di gruppo**: seleziona gli utenti e premi *Chat*; ognuno vede i messaggi di tutti nella
   stessa finestra. Con chi usa IP Messenger il messaggio arriva come messaggio normale col titolo
   della chat
 - **Invio di file e cartelle** via TCP: trascinali in qualunque punto della finestra di invio
-  (lista, testo o pulsanti) oppure usa *Allega*
+  (lista, testo o pulsanti) oppure usa *Allega*. La finestra **Trasferimenti file** mostra una
+  barra di avanzamento (percentuale, velocità) per ogni file scaricato o inviato; si apre da sola
+  per i trasferimenti lunghi, oppure dal tasto destro o dall'icona
+- **Notifiche**: suono personalizzabile (Impostazioni → *Suono: Scegli…*, file WAV), avviso del
+  sistema (fumetto) all'arrivo di un messaggio e modalità **Non disturbare** (tasto destro o
+  icona): niente suoni, finestre o avvisi, i messaggi restano nell'icona
 - Icona nella barra di sistema, avvio automatico con Windows
-- **Registro dei messaggi** con ricerca (tutte le parole, maiuscole o minuscole indifferenti)
+- **Registro dei messaggi** con ricerca (tutte le parole, maiuscole o minuscole indifferenti) ed
+  **esportazione** dei messaggi mostrati in testo o PDF (pulsante *Esporta…*)
 - **Cronologia con un utente**: doppio clic sul nome nella lista (o tasto destro → «Cronologia messaggi con l'utente») apre tutti i messaggi scambiati con lui, già posizionata sull'ultimo; il pulsante «Scrivi a …» apre la finestra di invio
 - Indirizzi broadcast aggiuntivi per raggiungere altre sottoreti
 

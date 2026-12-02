@@ -12,6 +12,8 @@ pub enum TrayCmd {
     Absence(usize),
     CustomAbsence,
     Busy,
+    Dnd,
+    Transfers,
     Update,
     Log,
     Settings,
@@ -68,6 +70,7 @@ mod imp {
         icon: TrayIcon,
         ids: Vec<(tray_icon::menu::MenuId, TrayCmd)>,
         absence: Vec<CheckMenuItem>,
+        dnd: CheckMenuItem,
     }
 
     fn icon(s: State) -> Icon {
@@ -86,6 +89,7 @@ mod imp {
         let title = MenuItem::new(format!("POPMSG {}", crate::net::APP_VERSION), false, None);
         let open = item("Invia messaggio…", TrayCmd::Open);
         let log = item("Registro messaggi", TrayCmd::Log);
+        let transfers = item("Trasferimenti file", TrayCmd::Transfers);
         let upd = item("Cerca aggiornamenti…", TrayCmd::Update);
         let settings = item("Impostazioni…", TrayCmd::Settings);
         let about = item("Informazioni su POPMSG", TrayCmd::About);
@@ -112,13 +116,17 @@ mod imp {
         ids.push((busy.id().clone(), TrayCmd::Busy));
         sub.append(&busy).ok();
         absence.push(busy);
+        let dnd = CheckMenuItem::new("Non disturbare", true, false, None);
+        ids.push((dnd.id().clone(), TrayCmd::Dnd));
         menu.append_items(&[
             &title,
             &PredefinedMenuItem::separator(),
             &open,
             &PredefinedMenuItem::separator(),
             &sub,
+            &dnd,
             &log,
+            &transfers,
             &upd,
             &settings,
             &about,
@@ -133,7 +141,7 @@ mod imp {
             .with_icon(icon(State::Normal))
             .build()
             .ok()?;
-        Some(Tray { icon, ids, absence })
+        Some(Tray { icon, ids, absence, dnd })
     }
 
     impl Tray {
@@ -157,14 +165,16 @@ mod imp {
             out
         }
 
-        pub fn set_state(&self, s: State, absence_index: Option<usize>) {
+        pub fn set_state(&self, s: State, absence_index: Option<usize>, dnd: bool) {
             let _ = self.icon.set_icon(Some(icon(s)));
             let tip = match s {
                 State::Normal => "POPMSG",
                 State::Away => "POPMSG (assente)",
                 State::Unread => "POPMSG: messaggi non letti",
             };
+            let tip = if dnd { format!("{tip} - non disturbare") } else { tip.to_string() };
             let _ = self.icon.set_tooltip(Some(tip));
+            self.dnd.set_checked(dnd);
             // 0 = presente, 1..=N preset, N+1 personalizzata
             let sel = absence_index.map(|i| i + 1).unwrap_or(0);
             for (i, c) in self.absence.iter().enumerate() {
@@ -179,12 +189,13 @@ mod imp {
 mod imp {
     use super::*;
     use ksni::blocking::{Handle, TrayMethods};
-    use ksni::menu::{MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
+    use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
 
     pub struct SniTray {
         tx: Sender<Msg>,
         state: State,
         sel: usize,
+        dnd: bool,
     }
 
     impl ksni::Tray for SniTray {
@@ -248,7 +259,15 @@ mod imp {
                     ..Default::default()
                 }
                 .into(),
+                CheckmarkItem {
+                    label: "Non disturbare".into(),
+                    checked: self.dnd,
+                    activate: Box::new(|t: &mut Self| t.tx.send(Msg::Tray(TrayCmd::Dnd))),
+                    ..Default::default()
+                }
+                .into(),
                 item("Registro messaggi", TrayCmd::Log),
+                item("Trasferimenti file", TrayCmd::Transfers),
                 item("Cerca aggiornamenti…", TrayCmd::Update),
                 item("Impostazioni…", TrayCmd::Settings),
                 item("Informazioni su POPMSG", TrayCmd::About),
@@ -261,16 +280,17 @@ mod imp {
     pub struct Tray(Handle<SniTray>);
 
     pub fn start(tx: Sender<Msg>) -> Option<Tray> {
-        SniTray { tx, state: State::Normal, sel: 0 }.spawn().ok().map(Tray)
+        SniTray { tx, state: State::Normal, sel: 0, dnd: false }.spawn().ok().map(Tray)
     }
 
     impl Tray {
         pub fn poll(&self) -> Vec<Msg> {
             Vec::new()
         }
-        pub fn set_state(&self, s: State, absence_index: Option<usize>) {
+        pub fn set_state(&self, s: State, absence_index: Option<usize>, dnd: bool) {
             self.0.update(|t| {
                 t.state = s;
+                t.dnd = dnd;
                 t.sel = absence_index.map(|i| i + 1).unwrap_or(0);
             });
         }

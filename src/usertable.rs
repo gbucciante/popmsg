@@ -19,7 +19,7 @@ use crate::config::{self, TableLayout, COLS};
 pub struct Row {
     /// chiave della rubrica (login@host[:porta])
     pub key: String,
-    pub cells: [String; 5],
+    pub cells: [String; 6],
     pub online: bool,
 }
 
@@ -66,7 +66,7 @@ impl Inner {
     fn sort(&mut self) {
         let (c, asc) = (self.layout.sort_col, self.layout.sort_asc);
         self.rows.sort_by(|a, b| {
-            let mut o = if c == 4 { cmp_ip(&a.cells[4], &b.cells[4]) } else { cmp_text(&a.cells[c], &b.cells[c]) };
+            let mut o = if c == config::COL_IP { cmp_ip(&a.cells[c], &b.cells[c]) } else { cmp_text(&a.cells[c], &b.cells[c]) };
             if !asc {
                 o = o.reverse();
             }
@@ -182,7 +182,21 @@ impl UserTable {
                     };
                     draw::set_draw_color(fg);
                     draw::set_font(Font::Helvetica, FONT_SIZE);
-                    draw::draw_text2(&r.cells[c], x + 5, y, w - 8, h, Align::Left | Align::Inside | Align::Clip);
+                    if c == 1 {
+                        // pallino colorato dello stato
+                        let dot = match r.cells[1].as_str() {
+                            "Disponibile" => Color::from_rgb(40, 170, 60),
+                            "Assente" => Color::from_rgb(235, 160, 0),
+                            "Occupato" => Color::from_rgb(210, 40, 40),
+                            _ => Color::from_rgb(170, 170, 170),
+                        };
+                        draw::set_draw_color(dot);
+                        draw::draw_pie(x + 5, y + h / 2 - 5, 10, 10, 0.0, 360.0);
+                        draw::set_draw_color(fg);
+                        draw::draw_text2(&r.cells[c], x + 19, y, w - 22, h, Align::Left | Align::Inside | Align::Clip);
+                    } else {
+                        draw::draw_text2(&r.cells[c], x + 5, y, w - 8, h, Align::Left | Align::Inside | Align::Clip);
+                    }
                     // griglia
                     draw::set_draw_color(Color::from_rgb(222, 222, 222));
                     draw::draw_line(x + w - 1, y, x + w - 1, y + h - 1);

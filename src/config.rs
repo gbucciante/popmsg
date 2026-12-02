@@ -75,6 +75,12 @@ pub struct Config {
     pub update_dir: String,
     /// eseguibile per cui si è già chiesto se consentire POPMSG nel firewall
     pub fw_asked: String,
+    /// file audio per i messaggi in arrivo ("" = suono di sistema)
+    pub sound_file: String,
+    /// avviso del sistema operativo quando arriva un messaggio
+    pub sys_notify: bool,
+    /// Non disturbare: niente suoni, finestre o avvisi (i messaggi restano nell'icona)
+    pub dnd: bool,
 }
 
 impl Config {
@@ -117,6 +123,9 @@ impl Config {
             update_auto: b("update_auto", true),
             update_dir: s("update_dir", ""),
             fw_asked: s("fw_asked", ""),
+            sound_file: s("sound_file", ""),
+            sys_notify: b("sys_notify", true),
+            dnd: b("dnd", false),
         }
     }
 
@@ -145,6 +154,9 @@ impl Config {
             ("update_auto", bl(self.update_auto).into()),
             ("update_dir", self.update_dir.clone()),
             ("fw_asked", self.fw_asked.clone()),
+            ("sound_file", self.sound_file.clone()),
+            ("sys_notify", bl(self.sys_notify).into()),
+            ("dnd", bl(self.dnd).into()),
         ];
         let text: String = lines.iter().map(|(k, v)| format!("{k}={}\n", escape(v))).collect();
         let _ = fs::write(Self::path(), text);
@@ -514,29 +526,35 @@ pub fn group_delete(name: &str) {
 
 // ---- aspetto della tabella utenti (larghezze, colonne nascoste, ordinamento) ----
 
-pub const COLS: [&str; 5] = ["Utente", "Gruppo", "Tel", "Host", "Indirizzo IP"];
-pub const COL_DEFAULT: [i32; 5] = [130, 110, 90, 80, 110];
+pub const COLS: [&str; 6] = ["Utente", "Stato", "Gruppo", "Tel", "Host", "Indirizzo IP"];
+pub const COL_DEFAULT: [i32; 6] = [115, 100, 100, 65, 60, 100];
+/// colonna dell'indirizzo IP (ordinata come numeri)
+pub const COL_IP: usize = 5;
 
 #[derive(Clone)]
 pub struct TableLayout {
     /// larghezza delle colonne; negativa = nascosta (con la larghezza da ripristinare)
-    pub widths: [i32; 5],
+    pub widths: [i32; 6],
     pub sort_col: usize,
     pub sort_asc: bool,
 }
 
 pub fn table_layout() -> TableLayout {
-    let mut t = TableLayout { widths: COL_DEFAULT, sort_col: 1, sort_asc: true };
+    let mut t = TableLayout { widths: COL_DEFAULT, sort_col: 2, sort_asc: true };
     if let Some(r) = read_rows("tabella.txt").into_iter().next() {
-        for (i, w) in r.iter().take(5).enumerate() {
+        // fino alla 2.2 le colonne erano 5 (senza «Stato», che ora è la seconda)
+        let old = r.len() < 8;
+        let map: Vec<usize> = if old { vec![0, 2, 3, 4, 5] } else { (0..6).collect() };
+        for (i, w) in r.iter().take(map.len()).enumerate() {
             if let Ok(v) = w.parse::<i32>() {
                 if v.abs() >= 20 {
-                    t.widths[i] = v;
+                    t.widths[map[i]] = v;
                 }
             }
         }
-        t.sort_col = r.get(5).and_then(|v| v.parse().ok()).filter(|c: &usize| *c < 5).unwrap_or(1);
-        t.sort_asc = r.get(6).map(|v| v != "0").unwrap_or(true);
+        let n = map.len();
+        t.sort_col = r.get(n).and_then(|v| v.parse::<usize>().ok()).and_then(|c| map.get(c).copied()).unwrap_or(2);
+        t.sort_asc = r.get(n + 1).map(|v| v != "0").unwrap_or(true);
     }
     t.widths[0] = t.widths[0].abs(); // "Utente" è sempre visibile
     t

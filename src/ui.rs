@@ -19,7 +19,7 @@ use crate::protocol as p;
 use crate::tray::{self, State, TrayCmd, Tray};
 use crate::usertable::{Row, UserTable};
 
-fn icon() -> Option<fltk::image::PngImage> {
+pub(crate) fn icon() -> Option<fltk::image::PngImage> {
     fltk::image::PngImage::from_data(include_bytes!("../assets/popmsg.png")).ok()
 }
 
@@ -53,7 +53,7 @@ fn human(n: u64) -> String {
 }
 
 /// Le etichette FLTK interpretano '@' e '&': li rendiamo letterali.
-fn lbl(s: &str) -> String {
+pub(crate) fn lbl(s: &str) -> String {
     s.replace('@', "@@").replace('&', "&&")
 }
 
@@ -539,11 +539,21 @@ impl SendWin {
             let (s, c) = (Rc::downgrade(&sw), ctl.clone());
             sw.list.set_menu(move || {
                 let Some(s) = s.upgrade() else { return };
-                let menu = fltk::menu::MenuItem::new(&["POPMSG ", "Cronologia messaggi con l'utente", "Chat di gruppo con i selezionati…", "Stato (disponibile, assente, occupato)…", "Modifica Tel…", "Aggiungi utente…", "Importa elenco utenti…", "Esporta elenco utenti…", "Aggiorna elenco", "Messaggio di assenza…", "Versione del programma…", "Togli dalla lista (se non in linea)", "Impostazioni…", "Registro messaggi", "Cerca aggiornamenti…", "Consenti POPMSG nel firewall…", "Informazioni su POPMSG"]);
+                let menu = fltk::menu::MenuItem::new(&["POPMSG ", "Cronologia messaggi con l'utente", "Chat di gruppo con i selezionati…", "Stato (disponibile, assente, occupato)…", "Non disturbare", "Trasferimenti file", "Modifica Tel…", "Aggiungi utente…", "Importa elenco utenti…", "Esporta elenco utenti…", "Aggiorna elenco", "Messaggio di assenza…", "Versione del programma…", "Togli dalla lista (se non in linea)", "Impostazioni…", "Registro messaggi", "Cerca aggiornamenti…", "Consenti POPMSG nel firewall…", "Informazioni su POPMSG"]);
                 if let Some(mut v) = menu.at(0) {
                     v.set_label(&format!("POPMSG {}", crate::net::APP_VERSION));
                     v.deactivate();
                     v.set_flag(fltk::menu::MenuFlag::MenuDivider);
+                }
+                for i in 0..menu.size() {
+                    if let Some(mut v) = menu.at(i) {
+                        if v.label().as_deref() == Some("Non disturbare") {
+                            v.set_flag(fltk::menu::MenuFlag::Toggle);
+                            if c.cfg.borrow().dnd {
+                                v.set();
+                            }
+                        }
+                    }
                 }
                 if let Some(item) = menu.popup(app::event_x(), app::event_y()) {
                     let targets: Vec<(User, bool)> = s.list.selected_keys().iter().filter_map(|k| c.target(k)).collect();
@@ -562,6 +572,8 @@ impl SendWin {
                             }
                         }
                         "Aggiorna elenco" => c.refresh_all(),
+                        "Non disturbare" => c.tray_cmd(TrayCmd::Dnd),
+                        "Trasferimenti file" => c.tray_cmd(TrayCmd::Transfers),
                         "Cronologia messaggi con l'utente" => {
                             let k = s.list.selected_keys();
                             match (k.first(), all.first()) {
@@ -701,15 +713,19 @@ impl SendWin {
                 } else {
                     u.addr.to_string()
                 };
-                let name = if !*online {
-                    format!("{} (non in linea)", u.name())
-                } else if let Some(st) = u.status() {
-                    format!("{} ({st})", u.base_nick())
+                let name = if u.base_nick().is_empty() { u.login.clone() } else { u.base_nick().to_string() };
+                let state = if !*online {
+                    "Non in linea".to_string()
                 } else {
-                    u.name().to_string()
+                    match u.status() {
+                        Some("occupato") => "Occupato",
+                        Some(_) => "Assente",
+                        None => "Disponibile",
+                    }
+                    .to_string()
                 };
                 let tel = config::tel_get(&u.book_key());
-                Row { key: u.book_key(), cells: [name, u.group.clone(), tel, u.host.clone(), ip], online: *online }
+                Row { key: u.book_key(), cells: [name, state, u.group.clone(), tel, u.host.clone(), ip], online: *online }
             })
             .collect();
         self.list.set_rows(rows);
@@ -1063,6 +1079,15 @@ fn save_file(ctl: &Rc<Ctl>, m: &Message, info: &p::FileInfo, b: &mut Button) {
     let cancel = Arc::new(AtomicBool::new(false));
     std::thread::spawn(move || {
         let mut last = std::time::Instant::now();
+        let mut tr = crate::net::Upload {
+            id: p::next_packet_no(),
+            name: info.name.clone(),
+            peer: m.sender.base_nick().to_string(),
+            sent: 0,
+            total: if info.is_dir() { 0 } else { info.size },
+            done: None,
+        };
+        crate::transfers::post(false, tr.clone());
         let mut prog = |got: u64, tot: u64, _name: &str| {
             if last.elapsed().as_millis() > 150 {
                 last = std::time::Instant::now();
@@ -1070,10 +1095,21 @@ fn save_file(ctl: &Rc<Ctl>, m: &Message, info: &p::FileInfo, b: &mut Button) {
                 if !b.was_deleted() {
                     b.set_label(&format!("{orig}   ... {t}"));
                 }
+                tr.sent = got;
+                if tot > 0 {
+                    tr.total = tot;
+                }
+                crate::transfers::post(false, tr.clone());
                 app::awake();
             }
         };
         let res = eng.download(&m, &info, &dest, &mut prog, &cancel);
+        drop(prog);
+        if res.is_ok() && tr.total > 0 {
+            tr.sent = tr.total;
+        }
+        tr.done = Some(res.as_ref().map(|_| ()).map_err(|e| e.clone()));
+        crate::transfers::post(false, tr);
         match res {
             Ok(path) if !b.was_deleted() => {
                 b.set_label(&format!("{orig}   - salvato, clic per aprire"));
@@ -1165,7 +1201,7 @@ fn open_path(p: &Path) {
 // ============================================================ impostazioni
 fn settings_dialog(ctl: &Rc<Ctl>) -> bool {
     let cfg = ctl.cfg.borrow().clone();
-    let mut win = Window::default().with_size(500, 710).with_label("Impostazioni di POPMSG").center_screen();
+    let mut win = Window::default().with_size(520, 760).with_label("Impostazioni di POPMSG").center_screen();
     let mut col = Flex::default_fill().column();
     col.set_margin(10);
     col.set_pad(6);
@@ -1194,7 +1230,54 @@ fn settings_dialog(ctl: &Rc<Ctl>) -> bool {
         c
     };
     let popup = check("Apri subito la finestra quando arriva un messaggio", cfg.popup, &mut col);
-    let sound = check("Suono alla ricezione", cfg.sound, &mut col);
+    // suono: casella + file scelto + Scegli / Prova
+    let mut sr = Flex::default().row();
+    let mut sound = CheckButton::default().with_label("Suono:");
+    sound.set_value(cfg.sound);
+    let mut sname = Frame::default().with_align(Align::Inside | Align::Left | Align::Clip);
+    let mut spick = Button::default().with_label("Scegli…");
+    let mut stest = Button::default().with_label("Prova");
+    let mut sdef = Button::default().with_label("Predefinito");
+    sr.fixed(&sound, 70);
+    sr.fixed(&spick, 70);
+    sr.fixed(&stest, 60);
+    sr.fixed(&sdef, 90);
+    sr.end();
+    col.fixed(&sr, 24);
+    let sound_file = Rc::new(RefCell::new(cfg.sound_file.clone()));
+    let show_sound = |f: &str, l: &mut Frame| {
+        let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned());
+        l.set_label(&lbl(&name.unwrap_or_else(|| "suono di sistema".into())));
+        l.set_tooltip(&lbl(if f.is_empty() { "Suono di sistema" } else { f }));
+    };
+    show_sound(&cfg.sound_file, &mut sname);
+    {
+        let (sf, mut l) = (sound_file.clone(), sname.clone());
+        spick.set_callback(move |_| {
+            let mut d = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
+            d.set_title("Suono per i messaggi in arrivo");
+            d.set_filter(if cfg!(windows) { "Suoni WAV\t*.wav" } else { "Suoni\t*.{wav,mp3,ogg,oga,aiff,m4a}" });
+            d.show();
+            if let Some(f) = d.filenames().into_iter().next().filter(|f| f.is_file()) {
+                let f = f.to_string_lossy().into_owned();
+                show_sound(&f, &mut l);
+                *sf.borrow_mut() = f;
+            }
+        });
+    }
+    {
+        let sf = sound_file.clone();
+        stest.set_callback(move |_| crate::notify::play(&sf.borrow()));
+    }
+    {
+        let (sf, mut l) = (sound_file.clone(), sname.clone());
+        sdef.set_callback(move |_| {
+            sf.borrow_mut().clear();
+            show_sound("", &mut l);
+        });
+    }
+    let sysn = check("Avviso del sistema (fumetto) quando arriva un messaggio", cfg.sys_notify, &mut col);
+    let dnd = check("Non disturbare: niente suoni, finestre e avvisi (messaggi nell'icona)", cfg.dnd, &mut col);
     let quote = check("Cita il messaggio quando rispondi", cfg.quote, &mut col);
     let seal = check("Sigilla i messaggi per impostazione predefinita", cfg.seal, &mut col);
     let enc = check("Cifra i messaggi (RSA 2048 + AES 256)", cfg.encryption, &mut col);
@@ -1279,6 +1362,9 @@ fn settings_dialog(ctl: &Rc<Ctl>) -> bool {
     }
     c.popup = popup.value();
     c.sound = sound.value();
+    c.sound_file = sound_file.borrow().clone();
+    c.sys_notify = sysn.value();
+    c.dnd = dnd.value();
     c.quote = quote.value();
     c.seal = seal.value();
     c.encryption = enc.value();
@@ -1364,6 +1450,48 @@ fn history_viewer(ctl: &Rc<Ctl>, u: &User, key: String) {
     text_viewer(&format!("Cronologia con {name}"), text, &status, Some((format!("Scrivi a {name}"), Box::new(move || c.open_send(&[key.clone()], "")))));
 }
 
+/// Salva il testo mostrato come .txt o .pdf (secondo l'estensione o il tipo scelto).
+fn export_text(title: &str, text: &str) {
+    let mut d = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
+    d.set_title("Esporta i messaggi");
+    d.set_filter("PDF\t*.pdf\nTesto\t*.txt");
+    d.set_option(dialog::NativeFileChooserOptions::SaveAsConfirm);
+    if let Some(h) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from) {
+        let docs = h.join("Documents");
+        let _ = d.set_directory(if docs.is_dir() { &docs } else { &h });
+    }
+    let safe: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+    d.set_preset_file(&format!("{} {}.pdf", safe.trim(), chrono::Local::now().format("%Y-%m-%d")));
+    d.show();
+    let Some(mut f) = d.filenames().into_iter().next() else { return };
+    if f.as_os_str().is_empty() {
+        return;
+    }
+    let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let pdf = match ext.as_str() {
+        "pdf" => true,
+        "txt" => false,
+        _ => {
+            let pdf = d.filter_value() == 0;
+            f.set_extension(if pdf { "pdf" } else { "txt" });
+            pdf
+        }
+    };
+    let when = chrono::Local::now().format("%d/%m/%Y %H:%M");
+    let data = if pdf {
+        crate::pdf::make(&format!("POPMSG - {title} ({when})"), text)
+    } else {
+        // BOM + a capo di Windows: si apre bene anche nel Blocco note
+        let mut v = "\u{feff}".as_bytes().to_vec();
+        v.extend(format!("POPMSG - {title} ({when})\n\n{text}").replace("\r\n", "\n").replace('\n', "\r\n").into_bytes());
+        v
+    };
+    match std::fs::write(&f, data) {
+        Ok(()) => notice("Esportazione", &format!("Salvato in\n{}", f.display())),
+        Err(e) => dialog::alert_default(&format!("Impossibile salvare il file: {e}")),
+    }
+}
+
 fn text_viewer(title: &str, text: String, info: &str, write: Option<(String, Box<dyn Fn()>)>) {
     let mut win = Window::default().with_size(680, 540).with_label(title).center_screen();
     win.make_resizable(true);
@@ -1382,6 +1510,9 @@ fn text_viewer(title: &str, text: String, info: &str, write: Option<(String, Box
     top.fixed(&find, 80);
     top.fixed(&next, 90);
     top.fixed(&all, 60);
+    let mut export = Button::default().with_label("Esporta…");
+    export.set_tooltip("Salva i messaggi mostrati in un file di testo o PDF");
+    top.fixed(&export, 80);
     if let Some((label, f)) = write {
         let mut b = Button::default().with_label(&label);
         let w = (label.chars().count() as i32 * 7 + 20).min(200);
@@ -1444,6 +1575,10 @@ fn text_viewer(title: &str, text: String, info: &str, write: Option<(String, Box
     {
         let h = highlight.clone();
         next.set_callback(move |_| h(false));
+    }
+    {
+        let (buf, title) = (buf.clone(), title.to_string());
+        export.set_callback(move |_| export_text(&title, &buf.text()));
     }
     {
         let (text, mut buf, mut status, mut td, info) = (text.clone(), buf.clone(), status.clone(), td.clone(), info.to_string());
@@ -1644,9 +1779,9 @@ impl Ctl {
             self.on_chat(m);
             return;
         }
-        let (log, path, sound, popup) = {
+        let (log, path, popup) = {
             let c = self.cfg.borrow();
-            (c.log_enabled, c.log_path.clone(), c.sound, c.popup)
+            (c.log_enabled, c.log_path.clone(), c.popup)
         };
         if log {
             let s = &m.sender;
@@ -1663,10 +1798,11 @@ impl Ctl {
             let files: Vec<String> = m.files.iter().map(|f| f.name.clone()).collect();
             config::write_log(&path, "Da", &format!("{} ({}/{})", s.name(), s.group, s.host), &m.text, &flags, &files);
         }
-        if sound {
-            dialog::beep(dialog::BeepType::Message);
-        }
-        if popup || self.tray.borrow().is_none() {
+        let body = if m.sealed() { "Messaggio sigillato".to_string() } else { crate::notify::preview(&m.text) };
+        let body = if m.files.is_empty() { body } else { format!("{body}\n📎 {} {}", m.files.len(), if m.files.len() == 1 { "allegato" } else { "allegati" }) };
+        self.alert(&format!("Messaggio da {}", m.sender.base_nick()), &body);
+        let dnd = self.cfg.borrow().dnd;
+        if (popup && !dnd) || self.tray.borrow().is_none() {
             recv_window(self, m);
         } else {
             self.unread.borrow_mut().push(m);
@@ -1714,6 +1850,11 @@ impl Ctl {
         match c {
             TrayCmd::Open => self.open_send(&[], ""),
             TrayCmd::Present => self.set_absence(None, None),
+            TrayCmd::Dnd => {
+                let on = !self.cfg.borrow().dnd;
+                self.set_dnd(on);
+            }
+            TrayCmd::Transfers => crate::transfers::show(),
             TrayCmd::Absence(i) => self.set_absence(Some(i), Some(ABSENCE_PRESETS[i].1.to_string())),
             TrayCmd::CustomAbsence => {
                 let cur = self.cfg.borrow().absence_text.clone();
@@ -1743,6 +1884,7 @@ impl Ctl {
                         notice("POPMSG", "La nuova porta sarà usata al prossimo avvio.");
                     }
                     self.users_changed();
+                    self.update_tray();
                 }
             }
             TrayCmd::About => notice(
@@ -1797,6 +1939,32 @@ impl Ctl {
         self.update_tray();
     }
 
+    /// Suono e avviso del sistema per un messaggio in arrivo (niente con «Non disturbare»).
+    fn alert(&self, title: &str, body: &str) {
+        let (dnd, sound, file, sys) = {
+            let c = self.cfg.borrow();
+            (c.dnd, c.sound, c.sound_file.clone(), c.sys_notify)
+        };
+        if dnd {
+            return;
+        }
+        if sound {
+            crate::notify::play(&file);
+        }
+        if sys {
+            crate::notify::system(title, body);
+        }
+    }
+
+    pub fn set_dnd(&self, on: bool) {
+        {
+            let mut c = self.cfg.borrow_mut();
+            c.dnd = on;
+            c.save();
+        }
+        self.update_tray();
+    }
+
     pub fn update_tray(&self) {
         if let Some(t) = self.tray.borrow().as_ref() {
             let s = if !self.unread.borrow().is_empty() {
@@ -1806,7 +1974,7 @@ impl Ctl {
             } else {
                 State::Normal
             };
-            t.set_state(s, *self.absence_sel.borrow());
+            t.set_state(s, *self.absence_sel.borrow(), self.cfg.borrow().dnd);
         }
     }
 
@@ -1827,6 +1995,7 @@ pub fn handle_net(ctl: &Rc<Ctl>, ev: crate::net::Event) {
         E::Opened(no, name) => ctl.on_opened(no, &name),
         E::Failed(no, _) => ctl.on_failed(no),
         E::AbsenceInfo(n, t) => notice(&format!("Assenza di {n}"), &t),
+        E::Upload(t) => crate::transfers::on_event(crate::transfers::Ev { up: true, t }),
         E::VersionInfo(n, t) => notice(&format!("Versione di {n}"), &t),
         E::ListRequest(a) => ctl.engine.send_list(a, &config::known_list_text()),
         E::ListReceived(_, text) => {
@@ -2127,9 +2296,8 @@ impl Ctl {
             let s = &m.sender;
             config::write_log(&cfg.log_path, "Da", &format!("{} ({}/{}) in chat «{title}»", s.base_nick(), s.group, s.host), body, &[], &[]);
         }
-        if cfg.sound {
-            dialog::beep(dialog::BeepType::Message);
-        }
+        drop(cfg);
+        self.alert(&format!("{} in chat «{title}»", m.sender.base_nick()), &crate::notify::preview(body));
     }
 }
 
